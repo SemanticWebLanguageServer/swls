@@ -26,12 +26,14 @@ impl Store {
         let Some(graph) = Self::graph_name(label) else {
             return;
         };
+        let scope = blank_node_scope(label);
         let mut loader = self.0.bulk_loader();
         let _ = loader.load_quads(
             triples
                 .0
                 .iter()
-                .flat_map(|x| x.into_oxi(Some(graph.clone()))),
+                .flat_map(|x| x.into_oxi(Some(graph.clone())))
+                .map(|quad| scope_blank_nodes(quad, &scope)),
         );
         let _ = loader.commit();
         debug!("Loaded {} triples from {}", triples.len(), label.as_str());
@@ -43,6 +45,35 @@ impl Store {
             let _ = self.0.clear_graph(graph.as_ref());
         }
     }
+}
+
+/// A blank-node label prefix unique to the document `label`.
+///
+/// Blank-node labels are local to a document (and the parsers number them
+/// from zero in every document), but queries see the union of all graphs,
+/// where equal labels would be one node: `_:b1` of one ontology would merge
+/// with `_:b1` of every other, joining unrelated `owl:unionOf` lists and
+/// restrictions, which is wrong and can make queries explode.
+fn blank_node_scope(label: &Label) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    label.as_str().hash(&mut hasher);
+    format!("d{:016x}_", hasher.finish())
+}
+
+/// `quad` with its blank nodes renamed into the document's `scope`.
+fn scope_blank_nodes(mut quad: oxigraph::model::Quad, scope: &str) -> oxigraph::model::Quad {
+    use oxigraph::model::{BlankNode, NamedOrBlankNode, Term};
+    let scoped = |b: &BlankNode| {
+        BlankNode::new(format!("{scope}{}", b.as_str())).unwrap_or_else(|_| b.clone())
+    };
+    if let NamedOrBlankNode::BlankNode(b) = &quad.subject {
+        quad.subject = NamedOrBlankNode::BlankNode(scoped(b));
+    }
+    if let Term::BlankNode(b) = &quad.object {
+        quad.object = Term::BlankNode(scoped(b));
+    }
+    quad
 }
 
 /// Parse `query` so that its default graph is the union of all named graphs in
