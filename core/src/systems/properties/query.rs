@@ -157,3 +157,143 @@ pub fn derive_ontologies(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeSet, sync::Arc};
+
+    use super::*;
+    use crate::{
+        components::Label,
+        lsp_types::Url,
+        util::triple::{MyQuad, TermContext, Triples},
+    };
+
+    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+    const RDFS: &str = "http://www.w3.org/2000/01/rdf-schema#";
+    const OWL: &str = "http://www.w3.org/2002/07/owl#";
+
+    /// A term: `_:x` is a blank node, `"x"` a literal, anything else an IRI.
+    fn term(t: &str) -> MyTerm<'static> {
+        if let Some(b) = t.strip_prefix("_:") {
+            MyTerm::blank_node(b.to_string(), 0..0)
+        } else if let Some(l) = t.strip_prefix('"') {
+            MyTerm::literal(l.trim_end_matches('"').to_string(), 0..0, TermContext::None)
+        } else {
+            MyTerm::named_node(t.to_string(), 0..0)
+        }
+    }
+
+    fn load(store: &Store, url: &str, triples: &[[String; 3]]) {
+        let quads = triples
+            .iter()
+            .map(|[s, p, o]| MyQuad {
+                subject: term(s),
+                predicate: term(p),
+                object: term(o),
+                span: 0..0,
+            })
+            .collect();
+        store.load_document(&Label(Url::parse(url).unwrap()), &Triples(Arc::new(quads)));
+    }
+
+    /// `subject predicate [ owl:unionOf ( members ) ]`, with blank nodes
+    /// numbered from `_:b1` as the parsers do in every document.
+    fn union(subject: &str, predicate: &str, members: &[&str]) -> Vec<[String; 3]> {
+        let mut out = vec![
+            [subject.into(), format!("{RDFS}{predicate}"), "_:b1".into()],
+            ["_:b1".into(), format!("{OWL}unionOf"), "_:b2".into()],
+        ];
+        for (i, m) in members.iter().enumerate() {
+            let node = format!("_:b{}", i + 2);
+            let rest = if i + 1 == members.len() {
+                format!("{RDF}nil")
+            } else {
+                format!("_:b{}", i + 3)
+            };
+            out.push([node.clone(), format!("{RDF}first"), m.to_string()]);
+            out.push([node, format!("{RDF}rest"), rest]);
+        }
+        out
+    }
+
+    fn property(p: &str) -> Vec<[String; 3]> {
+        vec![
+            [p.into(), format!("{RDF}type"), format!("{RDF}Property")],
+            [p.into(), format!("{RDFS}label"), "\"label\"".into()],
+        ]
+    }
+
+    fn terms(set: &std::collections::HashSet<MyTerm<'static>>) -> BTreeSet<String> {
+        set.iter().map(|t| t.as_str().to_string()).collect()
+    }
+
+    fn set(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Blank nodes of different documents must stay apart in the store,
+    /// even when the documents use the same labels (#46).
+    #[test]
+    fn union_domains_of_different_documents_do_not_mix() {
+        let store = Store(oxigraph::store::Store::new().unwrap());
+        let mut a = property("http://example.org/a#p");
+        a.extend(union(
+            "http://example.org/a#p",
+            "domain",
+            &["http://example.org/a#A", "http://example.org/a#B"],
+        ));
+        let mut b = property("http://example.org/b#q");
+        b.extend(union(
+            "http://example.org/b#q",
+            "domain",
+            &["http://example.org/b#C", "http://example.org/b#D"],
+        ));
+        load(&store, "file:///a.ttl", &a);
+        load(&store, "file:///b.ttl", &b);
+
+        let properties = find_properties(&store.0).unwrap();
+        assert_eq!(
+            terms(&properties["http://example.org/a#p"].domains),
+            set(&["http://example.org/a#A", "http://example.org/a#B"])
+        );
+        assert_eq!(
+            terms(&properties["http://example.org/b#q"].domains),
+            set(&["http://example.org/b#C", "http://example.org/b#D"])
+        );
+    }
+
+    /// A union range is kept when the domain is a union too (#47).
+    #[test]
+    fn union_range_is_kept_next_to_a_union_domain() {
+        let store = Store(oxigraph::store::Store::new().unwrap());
+        let p = "http://example.org/c#both";
+        let mut doc = property(p);
+        doc.extend(union(
+            p,
+            "domain",
+            &["http://example.org/c#A", "http://example.org/c#B"],
+        ));
+        // The range's blank nodes need labels of their own within the document.
+        doc.extend(
+            union(
+                p,
+                "range",
+                &["http://example.org/c#C", "http://example.org/c#D"],
+            )
+            .into_iter()
+            .map(|t| t.map(|x| x.replace("_:b", "_:r"))),
+        );
+        load(&store, "file:///c.ttl", &doc);
+
+        let properties = find_properties(&store.0).unwrap();
+        assert_eq!(
+            terms(&properties[p].domains),
+            set(&["http://example.org/c#A", "http://example.org/c#B"])
+        );
+        assert_eq!(
+            terms(&properties[p].ranges),
+            set(&["http://example.org/c#C", "http://example.org/c#D"])
+        );
+    }
+}
