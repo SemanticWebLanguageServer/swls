@@ -146,7 +146,24 @@ pub fn spawn_document(
     sender: &Sender,
     extra: impl FnOnce(Entity, &mut World) + Send + Sync + 'static,
 ) {
-    let mut command_queue = CommandQueue::default();
+    spawn_documents(
+        vec![document_spawner(url, content, language, extra)],
+        sender,
+    );
+}
+
+/// Something that adds one background document to the world, without
+/// parsing it; see [`document_spawner`].
+pub type DocumentSpawner = Box<dyn FnOnce(&mut World) + Send + Sync>;
+
+/// Adds the background document `content` at `url` to the world when called.
+/// Pass it to [`spawn_documents`]. See [`spawn_document`] for `language`.
+pub fn document_spawner(
+    url: Url,
+    content: String,
+    language: Option<String>,
+    extra: impl FnOnce(Entity, &mut World) + Send + Sync + 'static,
+) -> DocumentSpawner {
     let item = TextDocumentItem {
         version: 1,
         uri: url.clone(),
@@ -167,13 +184,28 @@ pub fn spawn_document(
         (),
     );
 
+    Box::new(move |world: &mut World| {
+        let e = spawn(world);
+        extra(e, world);
+    })
+}
+
+/// Load several background documents and parse them in one pass.
+///
+/// A parse pass also re-derives what depends on all documents (the ontology
+/// store, classes and properties), so loading many documents one by one costs
+/// a pass each: batch them where possible.
+pub fn spawn_documents(documents: Vec<DocumentSpawner>, sender: &Sender) {
+    if documents.is_empty() {
+        return;
+    }
+    let mut command_queue = CommandQueue::default();
     command_queue.push(move |world: &mut World| {
         let span = span!(tracing::Level::INFO, "span lov");
         let _enter = span.enter();
-        let e = spawn(world);
-
-        extra(e, world);
-
+        for spawn in documents {
+            spawn(world);
+        }
         world.run_schedule(ParseLabel);
     });
 

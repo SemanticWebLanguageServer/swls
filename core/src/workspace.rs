@@ -12,7 +12,7 @@ use bevy_ecs::prelude::*;
 use crate::{
     lsp_types::Url,
     prelude::*,
-    systems::{imports::unsupported_syntax, spawn_document},
+    systems::{document_spawner, imports::unsupported_syntax, spawn_documents, DocumentSpawner},
 };
 
 /// Extensions of the files the workspace index loads. RDF/XML (`.rdf`) and
@@ -24,6 +24,12 @@ pub const MAX_WORKSPACE_FILES: usize = 500;
 
 /// Larger files are skipped (generated data dumps, not vocabularies).
 pub const MAX_WORKSPACE_FILE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Workspace files are parsed this many at a time: one parse pass per batch
+/// instead of one per file (each pass re-derives the classes and properties
+/// of every loaded document), while requests still get answered between
+/// batches.
+pub const WORKSPACE_BATCH: usize = 32;
 
 /// Whether `url` is a file the workspace index loads.
 pub fn is_workspace_file(url: &Url) -> bool {
@@ -49,19 +55,25 @@ pub fn workspace_root(config: &ServerConfig, url: &Url) -> Option<Url> {
 /// Load a workspace file from disk as a background document (unless it is
 /// too large or not in a syntax swls reads).
 pub async fn load_workspace_file(fs: &Fs, url: Url, sender: &CommandSender) {
-    let Some(content) = fs.0.read_file(&url).await else {
-        return;
-    };
+    if let Some(spawner) = read_workspace_file(fs, url).await {
+        spawn_documents(vec![spawner], &sender.0);
+    }
+}
+
+/// Read a workspace file from disk, ready to be spawned as a background
+/// document; `None` if it is too large or not in a syntax swls reads.
+async fn read_workspace_file(fs: &Fs, url: Url) -> Option<DocumentSpawner> {
+    let content = fs.0.read_file(&url).await?;
     if content.len() > MAX_WORKSPACE_FILE_BYTES {
         tracing::info!("Not indexing {} ({} bytes)", url, content.len());
-        return;
+        return None;
     }
     if let Some(syntax) = unsupported_syntax(&content) {
         tracing::info!("Not indexing {}: {}", url, syntax);
-        return;
+        return None;
     }
     // The language follows the extension.
-    spawn_document(url, content, None, &sender.0, |_, _| {});
+    Some(document_spawner(url, content, None, |_, _| {}))
 }
 
 /// Load the RDF files of every workspace folder in the background.
@@ -83,8 +95,13 @@ pub fn index_workspace<C: Client + Resource>(
                 fs.0.walk(&root, WORKSPACE_EXTENSIONS, MAX_WORKSPACE_FILES)
                     .await;
             tracing::info!("Indexing {} files in {}", files.len(), root);
-            for url in files {
-                load_workspace_file(&fs, url, &sender).await;
+            for chunk in files.chunks(WORKSPACE_BATCH) {
+                let mut batch = Vec::with_capacity(chunk.len());
+                for url in chunk {
+                    tracing::debug!("Reading workspace file {}", url);
+                    batch.extend(read_workspace_file(&fs, url.clone()).await);
+                }
+                spawn_documents(batch, &sender.0);
             }
         });
     }

@@ -30,9 +30,10 @@ pub use properties::{
 };
 mod lov;
 pub use lov::{
-    check_added_ontology_extract, configured_url, fetch_lov_properties, init_ontology_extractor,
-    namespace_sources, populate_known_ontologies, spawn_document, ConfiguredOntology, FromPrefix,
-    NamespaceSource, OntologyExtractor, PreferredPrefixes, PrefixEntry,
+    check_added_ontology_extract, configured_url, document_spawner, fetch_lov_properties,
+    init_ontology_extractor, namespace_sources, populate_known_ontologies, spawn_document,
+    spawn_documents, ConfiguredOntology, DocumentSpawner, FromPrefix, NamespaceSource,
+    OntologyExtractor, PreferredPrefixes, PrefixEntry,
 };
 use tracing::instrument;
 
