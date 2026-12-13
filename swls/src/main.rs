@@ -95,9 +95,17 @@ fn setup_world<C: Client + ClientSync + Resource + Clone>(
     swls_lang_n3::setup_world::<C>(&mut world);
     swls_lang_jsonld::setup_world::<C>(&mut world);
 
-    let (tx, mut rx) = unbounded();
-    let sender = CommandSender(tx);
-    world.insert_resource(sender.clone());
+    // Two queues into the world: background work (documents loaded from the
+    // workspace, imports, vocabularies) and the editor's requests. Requests go
+    // first, so they are not answered only after everything queued before
+    // them has been parsed.
+    let (tx, background_rx) = unbounded();
+    world.insert_resource(CommandSender(tx));
+    let (request_tx, request_rx) = unbounded();
+    let sender = CommandSender(request_tx);
+    let mut rx = futures::stream::select_with_strategy(request_rx, background_rx, |_: &mut ()| {
+        futures::stream::PollNext::Left
+    });
     world.insert_resource(client.clone());
     world.insert_resource(Fs(Arc::new(BinFs::new())));
 
@@ -106,23 +114,34 @@ fn setup_world<C: Client + ClientSync + Resource + Clone>(
     r.0.iter()
         .for_each(|(k, v)| semantic_tokens[*v] = k.clone());
 
-    tokio::task::spawn_local(async move {
-        while let Some(mut x) = rx.next().await {
-            // A panic inside a system leaves the world without the schedule it
-            // was running (Bevy re-inserts a schedule only after it finishes),
-            // and would end this task, so every later request would hang.
-            // Exit instead: editors restart a crashed language server and show
-            // its stderr.
-            let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                world.commands().append(&mut x);
-                world.flush();
-            }));
-            if applied.is_err() {
-                eprintln!("swls: internal error while handling a request, exiting so the editor restarts the server");
-                std::process::exit(101);
-            }
-        }
-    });
+    // The world runs on its own thread. On the thread that serves the LSP
+    // connection, a long parse pass (e.g. while the workspace is indexed)
+    // would hold up reading requests and writing responses and logs.
+    let handle = tokio::runtime::Handle::current();
+    std::thread::Builder::new()
+        .name("swls-world".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let _runtime = handle.enter();
+            futures::executor::block_on(async move {
+                while let Some(mut x) = rx.next().await {
+                    // A panic inside a system leaves the world without the
+                    // schedule it was running (Bevy re-inserts a schedule only
+                    // after it finishes), so every later request would hang.
+                    // Exit instead: editors restart a crashed language server
+                    // and show its stderr.
+                    let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        world.commands().append(&mut x);
+                        world.flush();
+                    }));
+                    if applied.is_err() {
+                        eprintln!("swls: internal error while handling a request, exiting so the editor restarts the server");
+                        std::process::exit(101);
+                    }
+                }
+            });
+        })
+        .expect("could not start the swls world thread");
 
     (sender, semantic_tokens)
 }
