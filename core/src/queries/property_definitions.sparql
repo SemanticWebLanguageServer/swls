@@ -5,25 +5,33 @@ PREFIX dc:   <http://purl.org/dc/elements/1.1/>
 PREFIX dct:  <http://purl.org/dc/terms/>
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 
-SELECT DISTINCT ?property ?title ?description ?domain ?range WHERE {
-    # We define easy to find subClasses of rdfs:Class (ie owl:Class)
-    ?propertyClass rdfs:subClassOf* rdf:Property  .
-
+# The properties are found first (DISTINCT), then their metadata.
+SELECT ?property ?title ?description ?domain ?range WHERE {
     {
-        ?p rdfs:range ?propertyClass .
-        ?thing ?p ?property .
+        SELECT DISTINCT ?property WHERE {
+            # Each branch starts from the subclasses of rdf:Property
+            # (owl:ObjectProperty, ...). Keep that pattern inside the branches:
+            # joined with the whole UNION, the branches are evaluated unbound,
+            # which is slow.
+            {
+                ?propertyClass rdfs:subClassOf* rdf:Property .
+                ?p rdfs:range ?propertyClass .
+                ?thing ?p ?property .
+            }
+            UNION
+            {
+                ?propertyClass rdfs:subClassOf* rdf:Property .
+                ?p rdfs:domain ?propertyClass .
+                ?property ?p ?thing .
+            }
+            UNION
+            {
+                # something that is a property is a property
+                ?propertyClass rdfs:subClassOf* rdf:Property .
+                ?property rdf:type ?propertyClass .
+            }
+        }
     }
-    UNION
-    {
-        ?p rdfs:domain ?propertyClass .
-        ?property ?p ?thing .
-    }
-    UNION
-    {
-        # something that is a class is a class
-        ?property rdf:type ?propertyClass .
-    }
-
     # Get some useful metadata
     OPTIONAL {
         ?property ( rdfs:label | dc:title | dct:title | skos:prefLabel ) ?title .
@@ -32,23 +40,24 @@ SELECT DISTINCT ?property ?title ?description ?domain ?range WHERE {
         ?property ( rdfs:comment | dc:description | dct:description | skos:definition ) ?description.
     }
     OPTIONAL {
-        ?property ( rdfs:domain ) ?domain.
-            FILTER(isIRI(?domain))
+        ?property rdfs:domain ?domain.
+        FILTER(isIRI(?domain))
     }
     OPTIONAL {
-        ?property ( rdfs:domain ) ?d.
+        ?property rdfs:domain ?d.
+        # Case 2: owl:unionOf list (each list has its own variable: a shared
+        # one would tie the range's list to the domain's)
+        ?d owl:unionOf ?domainList .
+        ?domainList rdf:rest*/rdf:first ?domain .
+    }
+    OPTIONAL {
+        ?property rdfs:range ?range.
+        FILTER(isIRI(?range))
+    }
+    OPTIONAL {
+        ?property rdfs:range ?r.
         # Case 2: owl:unionOf list
-        ?d owl:unionOf ?list .
-        ?list rdf:rest*/rdf:first ?domain .
-    }
-    OPTIONAL {
-        ?property ( rdfs:range ) ?range.
-            FILTER(isIRI(?range))
-    }
-    OPTIONAL {
-        ?property ( rdfs:range ) ?r.
-        # Case 2: owl:unionOf list
-        ?r owl:unionOf ?list .
-        ?list rdf:rest*/rdf:first ?range .
+        ?r owl:unionOf ?rangeList .
+        ?rangeList rdf:rest*/rdf:first ?range .
     }
 }

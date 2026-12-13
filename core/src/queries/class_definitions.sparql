@@ -5,29 +5,38 @@ PREFIX dc:   <http://purl.org/dc/elements/1.1/>
 PREFIX dct:  <http://purl.org/dc/terms/>
 PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
 
-SELECT DISTINCT * WHERE {
-    # We define easy to find subClasses of rdfs:Class (ie owl:Class)
-    ?subClass rdfs:subClassOf* rdfs:Class .
-
+# One row per class, title and description: the classes are found first
+# (DISTINCT), then their metadata.
+SELECT ?class ?title ?description WHERE {
     {
-        # if a property has as range something that is a class
-        # the thing in the range of that property is a class
-        ?prop rdfs:range ?subClass .
-        ?thing ?prop ?class .
+        SELECT DISTINCT ?class WHERE {
+            # Each branch starts from the subclasses of rdfs:Class (owl:Class,
+            # ...). Keep that pattern inside the branches: joined with the
+            # whole UNION, the branches are evaluated unbound, which is slow.
+            {
+                # if a property has as range something that is a class
+                # the thing in the range of that property is a class
+                ?subClass rdfs:subClassOf* rdfs:Class .
+                ?prop rdfs:range ?subClass .
+                ?thing ?prop ?class .
+            }
+            UNION
+            {
+                # if a property has as domain something that is a class
+                # the thing in the domain of that property is a class
+                ?subClass rdfs:subClassOf* rdfs:Class .
+                ?prop rdfs:domain ?subClass .
+                ?class ?prop ?thing .
+            }
+            UNION
+            {
+                # something that is a class is a class
+                ?subClass rdfs:subClassOf* rdfs:Class .
+                ?class rdf:type ?subClass .
+            }
+            FILTER(isIRI(?class))
+        }
     }
-    UNION
-    {
-        # if a property has as domain something that is a class
-        # the thing in the domain of that property is a class
-        ?prop rdfs:domain ?subClass .
-        ?class ?prop ?thing .
-    }
-    UNION
-    {
-        # something that is a class is a class
-        ?class rdf:type ?subClass .
-    }
-
     # Get some useful metadata
     OPTIONAL {
         ?class ( rdfs:label | dc:title | dct:title | skos:prefLabel ) ?title .
@@ -35,6 +44,4 @@ SELECT DISTINCT * WHERE {
     OPTIONAL {
         ?class ( rdfs:comment | dc:description | dct:description | skos:definition ) ?description.
     }
-
-    FILTER(isIRI(?class))
 }
