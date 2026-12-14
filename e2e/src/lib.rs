@@ -362,6 +362,26 @@ impl LspHarness {
             .unwrap_or(0)
     }
 
+    /// The parsed triples of a file as `(subject, predicate, object)` strings
+    /// (`<iri>`, `_:bnode`, `"literal"`), in document order.
+    pub fn triples(&self, handle: &FileHandle) -> Vec<(String, String, String)> {
+        self.world
+            .entity(handle.entity)
+            .get::<Triples>()
+            .map(|t| {
+                t.0.iter()
+                    .map(|q| {
+                        (
+                            q.subject.to_string(),
+                            q.predicate.to_string(),
+                            q.object.to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Re-run the `ParseLabel` schedule (which now also publishes diagnostics) and
     /// return the current diagnostics for all open files.
     ///

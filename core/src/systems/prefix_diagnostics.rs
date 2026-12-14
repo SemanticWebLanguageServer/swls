@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy_ecs::prelude::*;
 use rdf_parsers::{
-    model::{BlankNode, Literal, NamedNode, Term, Turtle},
+    model::{Literal, NamedNode, Term, Turtle},
     Spanned,
 };
 use swls_lov::LocalPrefix;
@@ -65,10 +65,8 @@ pub fn prefix_diagnostic_helper<'a>(
         let triple = triple.value();
         collect_prefix_uses(&triple.subject, &mut uses, &mut resolved);
         for po in &triple.po {
-            let po = po.value();
-            collect_prefix_uses(&po.predicate, &mut uses, &mut resolved);
-            for object in &po.object {
-                collect_prefix_uses(object, &mut uses, &mut resolved);
+            for term in crate::util::model::po_terms(po.value()) {
+                collect_prefix_uses(term, &mut uses, &mut resolved);
             }
         }
     }
@@ -224,21 +222,11 @@ fn collect_prefix_uses(
                 record_named_node(datatype.value(), datatype.span(), uses, resolved);
             }
         }
-        Term::Collection(items) => {
-            for item in items {
-                collect_prefix_uses(item, uses, resolved);
+        other => {
+            for child in crate::util::model::child_terms(other) {
+                collect_prefix_uses(child, uses, resolved);
             }
         }
-        Term::BlankNode(BlankNode::Unnamed(pos, _, _)) => {
-            for po in pos {
-                let po = po.value();
-                collect_prefix_uses(&po.predicate, uses, resolved);
-                for object in &po.object {
-                    collect_prefix_uses(object, uses, resolved);
-                }
-            }
-        }
-        _ => {}
     }
 }
 

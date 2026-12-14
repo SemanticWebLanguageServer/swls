@@ -107,7 +107,7 @@ impl Lang for TurtleLang {
             || k == SK::StringLiteralLongSingleQuote as u16
         {
             Some(SemanticTokenType::STRING)
-        } else if k == SK::Langtag as u16 {
+        } else if k == SK::LangDir as u16 {
             Some(semantic_token::LANG_TAG)
         } else if k == SK::TrueLit as u16 || k == SK::FalseLit as u16 {
             Some(semantic_token::BOOLEAN)
@@ -115,6 +115,8 @@ impl Lang for TurtleLang {
             || k == SK::PrefixToken as u16
             || k == SK::SparqlBaseToken as u16
             || k == SK::SparqlPrefixToken as u16
+            || k == SK::VersionToken as u16
+            || k == SK::SparqlVersionToken as u16
             || k == SK::Alit as u16
         {
             Some(SemanticTokenType::KEYWORD)

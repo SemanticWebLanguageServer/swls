@@ -4,8 +4,8 @@ use std::{borrow::Cow, collections::HashSet};
 // NOTE: TurtleSimpleError is intentionally NOT re-exported — we define our own
 // below, adding a Parse(IriParseError) variant needed by TriplesBuilder.
 pub use rdf_parsers::model::{
-    Base, BlankNode, Literal, NamedNode, RDFLiteral, StringStyle, Term, Triple, Turtle,
-    TurtlePrefix, Variable, PO,
+    Annotation, Base, BlankNode, Literal, NamedNode, RDFLiteral, ReifiedTriple, Reifier,
+    StringStyle, Term, Triple, TripleTerm, Turtle, TurtlePrefix, Variable, PO,
 };
 use swls_core::{
     lsp_types::Url,
@@ -13,6 +13,8 @@ use swls_core::{
     util::resolve_iri,
 };
 use tracing::warn;
+
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 
 // ── Based trait ──────────────────────────────────────────────────────────────
 
@@ -121,7 +123,13 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
             });
         }
         let mut first = true;
-        for Spanned(PO { predicate, object }, span2) in pos.iter() {
+        for Spanned(
+            po @ PO {
+                predicate, object, ..
+            },
+            span2,
+        ) in pos.iter()
+        {
             let this_span = if first {
                 first = false;
                 span.clone()
@@ -156,7 +164,7 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
                 });
             }
             let mut first_object = true;
-            for o in object.iter() {
+            for (i, o) in object.iter().enumerate() {
                 let this_span = if first_object {
                     first_object = false;
                     this_span.clone()
@@ -167,9 +175,13 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
                 self.triples.push(MyQuad {
                     subject: subject.clone(),
                     predicate: predicate_term.clone(),
-                    object: obj,
+                    object: obj.clone(),
                     span: this_span,
                 });
+                let annotations = po.annotations_of(i);
+                if !annotations.is_empty() {
+                    self.handle_annotations(annotations, [&subject, &predicate_term, &obj])?;
+                }
             }
         }
         Ok(())
@@ -228,10 +240,119 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
                 }
             },
             Ok(Spanned(Term::Collection(terms), span)) => self.handle_collection(terms, span)?,
+            Ok(Spanned(Term::TripleTerm(triple), span)) => self.handle_triple_term(triple, span)?,
+            Ok(Spanned(Term::Reified(reified), span)) => {
+                let triple = self.handle_triple_term(&reified.triple, span.clone())?;
+                let reifier = match &reified.reifier {
+                    Some(r) => self.reifier_term(r.value(), r.span().clone())?,
+                    None => (self.blank_node)(span.clone()),
+                };
+                self.push_reifies(&reifier, triple, span);
+                reifier
+            }
             Ok(Spanned(Term::Invalid, span)) => MyTerm::invalid(span),
             Err(x) => x,
         };
         Ok(object)
+    }
+
+    /// RDF 1.2 triple term `<<( s p o )>>`. The language server has no term
+    /// kind for a triple, so it becomes a fresh blank node described with the
+    /// RDF reification vocabulary (`rdf:subject`, `rdf:predicate`,
+    /// `rdf:object`). The triple itself is not asserted, but its terms stay
+    /// visible to hover, goto-definition, prefix checks and so on.
+    fn handle_triple_term(
+        &mut self,
+        triple: &'a TripleTerm,
+        span: std::ops::Range<usize>,
+    ) -> Result<MyTerm<'a>, TurtleSimpleError> {
+        let s = self.term_to_my_term(Ok(triple.subject.as_ref()))?;
+        let p = self.term_to_my_term(Ok(triple.predicate.as_ref()))?;
+        let o = self.term_to_my_term(Ok(triple.object.as_ref()))?;
+        Ok(self.describe_triple([s, p, o], span))
+    }
+
+    fn describe_triple(
+        &mut self,
+        [s, p, o]: [MyTerm<'a>; 3],
+        span: std::ops::Range<usize>,
+    ) -> MyTerm<'a> {
+        let node = (self.blank_node)(span.clone());
+        for (name, value) in [("subject", s), ("predicate", p), ("object", o)] {
+            self.triples.push(MyQuad {
+                subject: node.clone(),
+                predicate: MyTerm::named_node(
+                    format!("{RDF}{name}"),
+                    value.span.start..value.span.start,
+                ),
+                object: value,
+                span: span.clone(),
+            });
+        }
+        node
+    }
+
+    /// `reifier rdf:reifies triple`.
+    fn push_reifies(
+        &mut self,
+        reifier: &MyTerm<'a>,
+        triple: MyTerm<'a>,
+        span: std::ops::Range<usize>,
+    ) {
+        self.triples.push(MyQuad {
+            subject: reifier.clone(),
+            predicate: MyTerm::named_node(format!("{RDF}reifies"), span.start..span.start),
+            object: triple,
+            span,
+        });
+    }
+
+    /// The reifier `~ r`, or a fresh blank node for a bare `~`.
+    fn reifier_term(
+        &mut self,
+        reifier: &'a Reifier,
+        span: std::ops::Range<usize>,
+    ) -> Result<MyTerm<'a>, TurtleSimpleError> {
+        match &reifier.id {
+            Some(id) => self.term_to_my_term(Ok(id.as_ref())),
+            None => Ok((self.blank_node)(span)),
+        }
+    }
+
+    /// RDF 1.2 annotations after an object: `:s :p :o ~:r {| :q :v |}`. Each
+    /// reifier reifies the (asserted) triple; a block describes the reifier
+    /// right before it, or a fresh one when there is none.
+    fn handle_annotations(
+        &mut self,
+        annotations: &'a [Spanned<Annotation>],
+        [s, p, o]: [&MyTerm<'a>; 3],
+    ) -> Result<(), TurtleSimpleError> {
+        let mut pending: Option<MyTerm<'a>> = None;
+        for Spanned(annotation, span) in annotations {
+            match annotation {
+                Annotation::Reifier(r) => {
+                    let reifier = self.reifier_term(r, span.clone())?;
+                    let triple =
+                        self.describe_triple([s.clone(), p.clone(), o.clone()], span.clone());
+                    self.push_reifies(&reifier, triple, span.clone());
+                    pending = Some(reifier);
+                }
+                Annotation::Block(pos) => {
+                    let reifier = match pending.take() {
+                        Some(r) => r,
+                        None => {
+                            let reifier = (self.blank_node)(span.clone());
+                            let triple = self
+                                .describe_triple([s.clone(), p.clone(), o.clone()], span.clone());
+                            self.push_reifies(&reifier, triple, span.clone());
+                            reifier
+                        }
+                    };
+                    self.handle_po(pos, span.clone(), reifier)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn handle_collection(
@@ -294,6 +415,10 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
             }
             Term::Invalid => MyTerm::invalid(triple.subject.span().clone()),
             Term::Variable(var) => MyTerm::variable(&var.0, triple.subject.span().clone()),
+            // RDF 1.2: `<< :s :p :o >> :q :v .` describes the reifier.
+            Term::Reified(_) | Term::TripleTerm(_) => {
+                self.term_to_my_term(Ok(triple.subject.as_ref()))?
+            }
             x => {
                 warn!("Failed, unexpected {}", x.ty());
                 return Err(TurtleSimpleError::UnexpectedBaseString(format!(
