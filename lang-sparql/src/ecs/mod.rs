@@ -7,10 +7,7 @@ use bevy_ecs::{prelude::*, world::World};
 use completion::{CompletionRequest, SimpleCompletion};
 use rdf_parsers::{IncrementalBias, PrevParseInfo};
 use rowan::NodeOrToken;
-use sophia_api::{
-    quad::Quad as _,
-    term::{Term as _, TermKind},
-};
+use sophia_api::term::{Term as _, TermKind};
 use swls_core::{components::*, lsp_types::CompletionItemKind, prelude::*};
 use swls_lang_rdf_base::traits::{NamedNodeExt, TurtleExt};
 
@@ -238,7 +235,7 @@ pub fn variable_completion(
             let var_set: HashSet<_> = triples
                 .0
                 .iter()
-                .flat_map(|q| [q.s(), q.p(), q.o()])
+                .flat_map(|q| q.terms())
                 .filter(|t| t.kind() == TermKind::Variable)
                 .map(|t| t.value.clone())
                 .collect();

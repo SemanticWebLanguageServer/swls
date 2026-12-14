@@ -27,7 +27,7 @@ pub fn setup_schedule(world: &mut World) {
 mod system {
     use bevy_ecs::prelude::*;
     use references::ReferencesRequest;
-    use sophia_api::{quad::Quad as _, term::TermKind};
+    use sophia_api::term::TermKind;
 
     use crate::{prelude::*, util::token_to_location};
 
@@ -52,7 +52,7 @@ mod system {
                         proj_triples
                             .0
                             .iter()
-                            .flat_map(|q| [q.s(), q.p(), q.o()])
+                            .flat_map(|q| q.terms())
                             .filter(|t| t == &term)
                             .flat_map(|t| token_to_location(&t.span, proj_label, proj_rope)),
                     );
@@ -63,7 +63,7 @@ mod system {
                     triples
                         .0
                         .iter()
-                        .flat_map(|q| [q.s(), q.p(), q.o()])
+                        .flat_map(|q| q.terms())
                         .filter(|t| t == &term)
                         .flat_map(|t| token_to_location(&t.span, label, rope)),
                 );

@@ -2,7 +2,6 @@ use bevy_ecs::{
     prelude::*,
     schedule::{IntoScheduleConfigs, ScheduleLabel},
 };
-use sophia_api::quad::Quad as _;
 use tracing::instrument;
 
 pub use crate::util::triple::get_current_triple;
@@ -130,7 +129,7 @@ pub fn rename(
             std::collections::HashSet::new();
 
         for quad in triples.0.iter() {
-            for term in [quad.s(), quad.p(), quad.o()] {
+            for term in quad.terms() {
                 if term == target {
                     let key = (term.span.start, term.span.end);
                     if seen_spans.insert(key) {
