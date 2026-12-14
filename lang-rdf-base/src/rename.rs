@@ -26,6 +26,7 @@ use swls_core::{
 };
 
 use crate::traits::NamedNodeExt;
+use swls_core::util::model::{child_terms, po_terms};
 
 /// Canonical identity of a renameable term.  Two occurrences are renamed
 /// together iff their keys are equal.
@@ -71,24 +72,13 @@ fn term_placeholder(term: &Term) -> Option<String> {
 fn walk_terms(turtle: &Turtle, mut f: impl FnMut(&Spanned<Term>)) {
     fn walk(term: &Spanned<Term>, f: &mut impl FnMut(&Spanned<Term>)) {
         f(term);
-        match term.value() {
-            Term::Collection(items) => {
-                for item in items {
-                    walk(item, f);
-                }
-            }
-            Term::BlankNode(BlankNode::Unnamed(pos, _, _)) => {
-                for po in pos {
-                    walk_po(po, f);
-                }
-            }
-            _ => {}
+        for child in child_terms(term.value()) {
+            walk(child, f);
         }
     }
     fn walk_po(po: &Spanned<PO>, f: &mut impl FnMut(&Spanned<Term>)) {
-        walk(&po.value().predicate, f);
-        for object in &po.value().object {
-            walk(object, f);
+        for term in po_terms(po.value()) {
+            walk(term, f);
         }
     }
     for triple in &turtle.triples {

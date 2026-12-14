@@ -100,8 +100,12 @@ pub fn get_cursor_context(
         let at_cursor = crate::lsp_types::Range::new(pos.0, pos.0);
 
         let token_text = token.map(|t| t.text.as_str()).unwrap_or_default();
-        let punctuation =
-            !token_text.is_empty() && token_text.chars().all(|c| ";.,[](){}".contains(c));
+        // An empty blank node `[ ]` is one token, whitespace and comments
+        // included, so the cursor can be inside it: nothing is typed there.
+        let empty_blank_node =
+            token_text.len() > 1 && token_text.starts_with('[') && token_text.ends_with(']');
+        let punctuation = empty_blank_node
+            || (!token_text.is_empty() && token_text.chars().all(|c| ";.,[](){}".contains(c)));
         let (typed, range, needs_space) = match token {
             Some(t) if !t.text.is_empty() && !punctuation => (t.text.clone(), t.range, false),
             // Right after `;` / `,` / `[`: insert behind it, separated by a space.
