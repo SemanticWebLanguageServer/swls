@@ -130,7 +130,11 @@ pub fn get_current_triple(
         // one (e.g. the blank node in `[ ex:p 1; sh:| ]`), so narrowest wins.
         // On equal spans a written term beats a blank node: a collection's list
         // nodes share the span of their element (`( ex:a ex:| )`).
-        if let Some((target, _, t)) = triples
+        // Triples inside RDF 1.2 triple terms count too: on `ex:b` in
+        // `ex:a ex:says <<( ex:b ex:c ex:d )>>`, the cursor is on the subject
+        // of `ex:b ex:c ex:d`.
+        let quads: Vec<_> = triples.iter().flat_map(|t| t.with_nested()).collect();
+        if let Some((target, _, t)) = quads
             .iter()
             .flat_map(|t| {
                 [
@@ -163,7 +167,7 @@ pub fn get_current_triple(
                 t.object.span
             );
             commands.entity(e).insert(TripleComponent {
-                triple: t.clone(),
+                triple: t.as_ref().clone(),
                 target,
             });
         } else {
@@ -291,6 +295,40 @@ impl<'a> std::fmt::Display for MyQuad<'a> {
 }
 
 impl<'a> MyQuad<'a> {
+    /// The subject, predicate and object, each followed by the terms nested
+    /// in it when it is an RDF 1.2 triple term.
+    pub fn terms(&self) -> Vec<&MyTerm<'a>> {
+        let mut out = Vec::new();
+        for term in [&self.subject, &self.predicate, &self.object] {
+            term.push_nested(&mut out);
+        }
+        out
+    }
+
+    /// This quad, followed by the triples inside its triple terms
+    /// (recursively), each spanning the triple term it comes from.
+    pub fn with_nested(&self) -> Vec<Cow<'_, MyQuad<'a>>> {
+        let mut out = vec![Cow::Borrowed(self)];
+        let mut i = 0;
+        while i < out.len() {
+            let mut inner = Vec::new();
+            for term in [&out[i].subject, &out[i].predicate, &out[i].object] {
+                if let Some(parts) = &term.triple {
+                    let [s, p, o] = &**parts;
+                    inner.push(Cow::Owned(MyQuad {
+                        subject: s.clone(),
+                        predicate: p.clone(),
+                        object: o.clone(),
+                        span: term.span.clone(),
+                    }));
+                }
+            }
+            out.extend(inner);
+            i += 1;
+        }
+        out
+    }
+
     pub fn to_owned(&self) -> MyQuad<'static> {
         MyQuad {
             subject: self.subject.to_owned(),
@@ -328,6 +366,12 @@ impl<'a, 'b> TryFrom<&'b MyTerm<'a>> for oxigraph::model::Term {
             }
             Some(TermKind::BlankNode) => {
                 T::BlankNode(M::BlankNode::new(value.value.as_ref()).map_err(|_| ())?)
+            }
+            Some(TermKind::Triple) => {
+                let [s, p, o] = value.triple.as_deref().ok_or(())?;
+                let s = M::NamedOrBlankNode::try_from(T::try_from(s)?).map_err(|_| ())?;
+                let p = M::NamedNode::try_from(T::try_from(p)?).map_err(|_| ())?;
+                T::Triple(Box::new(M::Triple::new(s, p, T::try_from(o)?)))
             }
             _ => {
                 return Err(());
@@ -380,10 +424,16 @@ impl<'a> TermContext<'a> {
 
 #[derive(Debug, Clone, Eq)]
 pub struct MyTerm<'a> {
+    /// The IRI, blank node label, literal lexical form or variable name. For
+    /// an RDF 1.2 triple term, its canonical N-Triples form
+    /// (`<<( <s> <p> "o" )>>`), so equal triple terms compare equal.
     pub value: Cow<'a, str>,
     pub ty: Option<TermKind>,
     pub span: std::ops::Range<usize>,
     pub context: TermContext<'a>,
+    /// The subject, predicate and object of an RDF 1.2 triple term
+    /// (`ty == Some(TermKind::Triple)`); `None` for every other term.
+    pub triple: Option<Box<[MyTerm<'a>; 3]>>,
 }
 impl<'a> PartialOrd for MyTerm<'a> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
@@ -421,7 +471,7 @@ impl<'a> std::fmt::Display for MyTerm<'a> {
             TermKind::Iri => write!(f, "<{}>", self.value),
             TermKind::Literal => write!(f, "\"{}\"", self.value),
             TermKind::BlankNode => write!(f, "_:{}", self.value),
-            TermKind::Triple => write!(f, "<{}>", self.value),
+            TermKind::Triple => write!(f, "{}", self.value),
             TermKind::Variable => write!(f, "?{}", self.value),
         }
     }
@@ -435,6 +485,10 @@ impl<'a> MyTerm<'a> {
             ty: self.ty,
             span: self.span.clone(),
             context: self.context.to_owned(),
+            triple: self
+                .triple
+                .as_ref()
+                .map(|t| Box::new([t[0].to_owned(), t[1].to_owned(), t[2].to_owned()])),
         }
     }
     pub fn variable<T: Into<Cow<'a, str>>>(value: T, span: std::ops::Range<usize>) -> Self {
@@ -443,6 +497,7 @@ impl<'a> MyTerm<'a> {
             ty: TermKind::Variable.into(),
             span,
             context: TermContext::None,
+            triple: None,
         }
     }
     pub fn named_node<T: Into<Cow<'a, str>>>(value: T, span: std::ops::Range<usize>) -> Self {
@@ -451,6 +506,7 @@ impl<'a> MyTerm<'a> {
             ty: TermKind::Iri.into(),
             span,
             context: TermContext::None,
+            triple: None,
         }
     }
     pub fn blank_node<T: Into<Cow<'a, str>>>(value: T, span: std::ops::Range<usize>) -> Self {
@@ -459,6 +515,7 @@ impl<'a> MyTerm<'a> {
             ty: TermKind::BlankNode.into(),
             span,
             context: TermContext::None,
+            triple: None,
         }
     }
     pub fn literal<T: Into<Cow<'a, str>>>(
@@ -471,6 +528,7 @@ impl<'a> MyTerm<'a> {
             ty: TermKind::Literal.into(),
             span,
             context,
+            triple: None,
         }
     }
 
@@ -481,6 +539,65 @@ impl<'a> MyTerm<'a> {
             span,
 
             context: TermContext::None,
+
+            triple: None,
+        }
+    }
+
+    /// An RDF 1.2 triple term `<<( s p o )>>`. It does not assert the triple.
+    pub fn triple_term(
+        subject: MyTerm<'a>,
+        predicate: MyTerm<'a>,
+        object: MyTerm<'a>,
+        span: std::ops::Range<usize>,
+    ) -> Self {
+        let value = format!(
+            "<<( {} {} {} )>>",
+            subject.canonical(),
+            predicate.canonical(),
+            object.canonical()
+        );
+        Self {
+            value: Cow::Owned(value),
+            ty: TermKind::Triple.into(),
+            span,
+            context: TermContext::None,
+            triple: Some(Box::new([subject, predicate, object])),
+        }
+    }
+
+    /// The term in N-Triples syntax, literals with their datatype or
+    /// language tag (used to identify triple terms).
+    pub fn canonical(&self) -> String {
+        match self.kind() {
+            TermKind::Iri => format!("<{}>", self.value),
+            TermKind::BlankNode => format!("_:{}", self.value),
+            TermKind::Variable => format!("?{}", self.value),
+            TermKind::Triple => self.value.to_string(),
+            TermKind::Literal => {
+                let lexical = self.value.replace('\\', "\\\\").replace('"', "\\\"");
+                match &self.context {
+                    TermContext::LangTag(tag) => format!("\"{lexical}\"@{tag}"),
+                    TermContext::DataType(dt) => format!("\"{lexical}\"^^<{dt}>"),
+                    TermContext::None => format!("\"{lexical}\""),
+                }
+            }
+        }
+    }
+
+    /// This term and, for a triple term, the terms inside it (recursively).
+    pub fn nested(&self) -> Vec<&MyTerm<'a>> {
+        let mut out = Vec::new();
+        self.push_nested(&mut out);
+        out
+    }
+
+    fn push_nested<'s>(&'s self, out: &mut Vec<&'s MyTerm<'a>>) {
+        out.push(self);
+        if let Some(parts) = &self.triple {
+            for part in parts.iter() {
+                part.push_nested(out);
+            }
         }
     }
 
@@ -544,14 +661,14 @@ impl<'a> Term for MyTerm<'a> {
     }
 
     fn triple(&self) -> Option<[Self::BorrowTerm<'_>; 3]> {
-        panic!("MyTerm does not supported triples")
+        self.triple.as_deref().map(|[s, p, o]| [s, p, o])
     }
 
     fn to_triple(self) -> Option<[Self; 3]>
     where
         Self: Sized,
     {
-        panic!("MyTerm does not supported triples")
+        self.triple.map(|t| *t)
     }
 }
 
@@ -615,5 +732,67 @@ impl<'a> PartialEq for MyQuad<'a> {
         self.subject == other.subject
             && self.predicate == other.predicate
             && self.object == other.object
+    }
+}
+
+#[cfg(test)]
+mod triple_term_tests {
+    use sophia_api::term::{Term, TermKind};
+
+    use super::{MyQuad, MyTerm};
+
+    fn claim() -> MyTerm<'static> {
+        MyTerm::triple_term(
+            MyTerm::named_node("http://ex.test/b", 0..1),
+            MyTerm::named_node("http://ex.test/c", 2..3),
+            MyTerm::literal("x", 4..5, super::TermContext::LangTag("en".into())),
+            0..6,
+        )
+    }
+
+    #[test]
+    fn sophia_sees_the_components() {
+        let t = claim();
+        assert_eq!(Term::kind(&t), TermKind::Triple);
+        let [s, p, o] = Term::triple(&t).expect("a triple term");
+        assert_eq!(s.as_str(), "http://ex.test/b");
+        assert_eq!(p.as_str(), "http://ex.test/c");
+        assert_eq!(o.as_str(), "x");
+        assert!(Term::triple(&MyTerm::named_node("http://ex.test/b", 0..1)).is_none());
+    }
+
+    #[test]
+    fn equal_triple_terms_compare_equal_whatever_their_span() {
+        let mut other = claim();
+        other.span = 10..16;
+        assert_eq!(claim(), other);
+        assert_eq!(
+            claim().as_str(),
+            "<<( <http://ex.test/b> <http://ex.test/c> \"x\"@en )>>"
+        );
+    }
+
+    #[test]
+    fn converts_to_an_oxigraph_triple_term() {
+        let term = oxigraph::model::Term::try_from(&claim()).expect("convertible");
+        let oxigraph::model::Term::Triple(t) = term else {
+            panic!("not a triple term: {term:?}");
+        };
+        assert_eq!(t.predicate.as_str(), "http://ex.test/c");
+    }
+
+    #[test]
+    fn nested_terms_and_triples() {
+        let quad = MyQuad {
+            subject: MyTerm::named_node("http://ex.test/a", 0..1),
+            predicate: MyTerm::named_node("http://ex.test/says", 1..2),
+            object: claim(),
+            span: 0..6,
+        };
+        assert_eq!(quad.terms().len(), 6);
+        let nested = quad.with_nested();
+        assert_eq!(nested.len(), 2);
+        assert_eq!(nested[1].subject.as_str(), "http://ex.test/b");
+        assert_eq!(nested[1].span, 0..6);
     }
 }

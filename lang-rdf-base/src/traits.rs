@@ -256,11 +256,7 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
         Ok(object)
     }
 
-    /// RDF 1.2 triple term `<<( s p o )>>`. The language server has no term
-    /// kind for a triple, so it becomes a fresh blank node described with the
-    /// RDF reification vocabulary (`rdf:subject`, `rdf:predicate`,
-    /// `rdf:object`). The triple itself is not asserted, but its terms stay
-    /// visible to hover, goto-definition, prefix checks and so on.
+    /// RDF 1.2 triple term `<<( s p o )>>`. It does not assert the triple.
     fn handle_triple_term(
         &mut self,
         triple: &'a TripleTerm,
@@ -269,27 +265,7 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
         let s = self.term_to_my_term(Ok(triple.subject.as_ref()))?;
         let p = self.term_to_my_term(Ok(triple.predicate.as_ref()))?;
         let o = self.term_to_my_term(Ok(triple.object.as_ref()))?;
-        Ok(self.describe_triple([s, p, o], span))
-    }
-
-    fn describe_triple(
-        &mut self,
-        [s, p, o]: [MyTerm<'a>; 3],
-        span: std::ops::Range<usize>,
-    ) -> MyTerm<'a> {
-        let node = (self.blank_node)(span.clone());
-        for (name, value) in [("subject", s), ("predicate", p), ("object", o)] {
-            self.triples.push(MyQuad {
-                subject: node.clone(),
-                predicate: MyTerm::named_node(
-                    format!("{RDF}{name}"),
-                    value.span.start..value.span.start,
-                ),
-                object: value,
-                span: span.clone(),
-            });
-        }
-        node
+        Ok(MyTerm::triple_term(s, p, o, span))
     }
 
     /// `reifier rdf:reifies triple`.
@@ -332,8 +308,7 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
             match annotation {
                 Annotation::Reifier(r) => {
                     let reifier = self.reifier_term(r, span.clone())?;
-                    let triple =
-                        self.describe_triple([s.clone(), p.clone(), o.clone()], span.clone());
+                    let triple = MyTerm::triple_term(s.clone(), p.clone(), o.clone(), span.clone());
                     self.push_reifies(&reifier, triple, span.clone());
                     pending = Some(reifier);
                 }
@@ -342,8 +317,8 @@ impl<'a, T: Based> TriplesBuilder<'a, T> {
                         Some(r) => r,
                         None => {
                             let reifier = (self.blank_node)(span.clone());
-                            let triple = self
-                                .describe_triple([s.clone(), p.clone(), o.clone()], span.clone());
+                            let triple =
+                                MyTerm::triple_term(s.clone(), p.clone(), o.clone(), span.clone());
                             self.push_reifies(&reifier, triple, span.clone());
                             reifier
                         }

@@ -8,7 +8,7 @@
 //! handler mutates.
 
 use bevy_ecs::prelude::*;
-use sophia_api::{quad::Quad, term::TermKind};
+use sophia_api::term::TermKind;
 
 use crate::{
     feature::{code_action::CodeActionRequest, diagnostics::DiagnosticPublisher},
@@ -40,7 +40,7 @@ fn unknown_namespace_properties(
 
     let mut out = Vec::new();
     for quad in triples.0.iter() {
-        for term in &[quad.s(), quad.p(), quad.o()] {
+        for term in &quad.terms() {
             if term.ty != Some(TermKind::Iri) {
                 continue;
             }

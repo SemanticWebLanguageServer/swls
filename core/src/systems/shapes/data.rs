@@ -99,34 +99,7 @@ impl TryInto<oxrdf::Term> for MyTerm<'static> {
     type Error = ();
 
     fn try_into(self) -> std::result::Result<oxrdf::Term, Self::Error> {
-        use oxigraph::{model as M, model::Term as T};
-        let output = match &self.ty {
-            Some(sophia_api::prelude::TermKind::Iri) => {
-                T::NamedNode(M::NamedNode::new(self.as_str()).map_err(|_| ())?)
-            }
-            Some(sophia_api::prelude::TermKind::Literal) => {
-                // Language first: a language-tagged literal also reports the
-                // datatype `rdf:langString`.
-                if let Some(lang) = sophia_api::prelude::Term::language_tag(&self) {
-                    T::Literal(
-                        M::Literal::new_language_tagged_literal(self.value.as_ref(), lang.as_str())
-                            .map_err(|_| ())?,
-                    )
-                } else if let Some(dt) = sophia_api::prelude::Term::datatype(&self) {
-                    let dt = M::NamedNode::new(dt.as_str()).map_err(|_| ())?;
-                    T::Literal(M::Literal::new_typed_literal(self.value.as_ref(), dt))
-                } else {
-                    T::Literal(M::Literal::new_simple_literal(self.value.as_ref()))
-                }
-            }
-            Some(sophia_api::prelude::TermKind::BlankNode) => {
-                T::BlankNode(M::BlankNode::new(self.value.as_ref()).map_err(|_| ())?)
-            }
-            _ => {
-                return Err(());
-            }
-        };
-        Ok(output)
+        oxrdf::Term::try_from(&self)
     }
 }
 
@@ -178,11 +151,10 @@ impl Iri for MyTerm<'static> {
 }
 
 impl From<MyQuad<'static>> for MyTerm<'static> {
+    /// The triple as an RDF 1.2 triple term.
     fn from(value: MyQuad<'static>) -> Self {
-        tracing::error!(
-            "From<MyQuad<'static>> for MyTerm<'static> is not supported, using subject"
-        );
-        value.subject
+        let span = value.span.clone();
+        MyTerm::triple_term(value.subject, value.predicate, value.object, span)
     }
 }
 
@@ -247,7 +219,11 @@ impl From<r_term::Object> for MyTerm<'static> {
             Object::Iri(iri_s) => MyTerm::named_node(iri_s.as_str(), 0..0).to_owned(),
             Object::BlankNode(b) => MyTerm::blank_node(b, 0..0),
             Object::Literal(sliteral) => sliteral.into(),
-            Object::Triple { subject, .. } => (*subject).into(),
+            Object::Triple {
+                subject,
+                predicate,
+                object,
+            } => MyTerm::triple_term((*subject).into(), predicate.into(), (*object).into(), 0..0),
         }
     }
 }
@@ -293,6 +269,17 @@ impl From<MyTerm<'static>> for r_term::Object {
             }
             sophia_api::term::TermKind::BlankNode => r_term::Object::BlankNode(value.to_string()),
             sophia_api::term::TermKind::Literal => r_term::Object::Literal(term.into()),
+            sophia_api::term::TermKind::Triple => match term.triple.map(|t| *t) {
+                Some([s, p, o]) => match IriOrBlankNode::try_from(s) {
+                    Ok(subject) => r_term::Object::Triple {
+                        subject: Box::new(subject),
+                        predicate: IriS::new_unchecked(p.value.as_ref()),
+                        object: Box::new(o.into()),
+                    },
+                    Err(()) => r_term::Object::Iri(IriS::default()),
+                },
+                None => r_term::Object::Iri(IriS::default()),
+            },
             _ => {
                 tracing::error!(
                     "Unsupported into srdf::Object for MyTerm with type {:?}",
@@ -628,5 +615,30 @@ impl<'a> Display for PrefixedPath<'a> {
                 write!(f, "({})?", Self::new(path, self.prefixes))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod triple_term_tests {
+    use rudof_rdf::rdf_core::term as r_term;
+
+    use crate::prelude::MyTerm;
+
+    #[test]
+    fn round_trips_through_rudof() {
+        let term = MyTerm::triple_term(
+            MyTerm::named_node("http://ex.test/b", 0..0),
+            MyTerm::named_node("http://ex.test/c", 0..0),
+            MyTerm::named_node("http://ex.test/d", 0..0),
+            0..0,
+        )
+        .to_owned();
+        let object: r_term::Object = term.clone().into();
+        assert!(
+            matches!(object, r_term::Object::Triple { .. }),
+            "{object:?}"
+        );
+        let back: MyTerm<'static> = object.into();
+        assert_eq!(back, term);
     }
 }
