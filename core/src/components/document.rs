@@ -18,6 +18,14 @@ pub struct CurrentType(pub HashSet<TypeId>);
 #[derive(Component, AsRef, Deref, AsMut, DerefMut, Debug)]
 pub struct Element(pub Spanned<rdf_parsers::model::Turtle>);
 
+/// [`Component`] with prefixed names a language found in its syntax tree but
+/// that its [`Element`] model doesn't hold, as (prefix, byte span of the
+/// name). SPARQL fills it with the prefixed names in expressions (`FILTER`,
+/// `BIND`, `VALUES`, `ORDER BY`, `SELECT`), whose model only has the triple
+/// patterns. Prefix diagnostics count these as uses.
+#[derive(Component, AsRef, Deref, Debug, Default, Clone)]
+pub struct PrefixUses(pub Vec<(String, std::ops::Range<usize>)>);
+
 /// Simple wrapper structure that derives [`Component`]
 #[derive(Component, AsRef, Deref, AsMut, DerefMut, Debug)]
 pub struct Wrapped<E>(pub E);

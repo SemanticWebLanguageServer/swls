@@ -42,6 +42,7 @@ use crate::{
 /// into a lookup map.
 pub fn prefix_diagnostic_helper<'a>(
     turtle: &Turtle,
+    extra_uses: &[(String, std::ops::Range<usize>)],
     prefixes: &Prefixes,
     rope: &RopeC,
     label: &Label,
@@ -68,6 +69,17 @@ pub fn prefix_diagnostic_helper<'a>(
             for term in crate::util::model::po_terms(po.value()) {
                 collect_prefix_uses(term, &mut uses, &mut resolved);
             }
+        }
+    }
+
+    // Uses the model doesn't hold (see `PrefixUses`). A name the model already
+    // has is skipped, so it isn't flagged twice.
+    for (prefix, span) in extra_uses {
+        let overlaps = uses
+            .iter()
+            .any(|(_, s)| s.start < span.end && span.start < s.end);
+        if !overlaps {
+            uses.push((prefix.clone(), span.clone()));
         }
     }
 
@@ -316,6 +328,7 @@ pub fn prefix_diagnostics(
     query: Query<
         (
             &Element,
+            Option<&PrefixUses>,
             &Prefixes,
             &Source,
             &RopeC,
@@ -333,7 +346,7 @@ pub fn prefix_diagnostics(
     let fmt = config.config.local.prefix_format.unwrap_or_default();
     let report_undefined = !config.config.local.is_disabled(Disabled::UndefinedPrefix);
     let report_unused = !config.config.local.is_disabled(Disabled::UnusedPrefix);
-    for (element, prefixes, source, rope, label, params, lang) in &query {
+    for (element, extra, prefixes, source, rope, label, params, lang) in &query {
         if !lang.0.supports_prefix_diagnostics() {
             // Clear any stale prefix diagnostics for this language and skip.
             let _ = client.publish(&params.0, vec![], "prefix");
@@ -342,6 +355,7 @@ pub fn prefix_diagnostics(
 
         let (diagnostics, _) = prefix_diagnostic_helper(
             element.value(),
+            extra.map(|e| &e.0[..]).unwrap_or_default(),
             prefixes,
             rope,
             label,
@@ -369,6 +383,7 @@ pub fn add_missing_prefix_code_action(
     mut query: Query<
         (
             &Element,
+            Option<&PrefixUses>,
             &Prefixes,
             &Source,
             &RopeC,
@@ -386,13 +401,14 @@ pub fn add_missing_prefix_code_action(
     if config.config.local.is_disabled(Disabled::UndefinedPrefix) {
         return;
     }
-    for (element, prefixes, source, rope, label, lang, mut req) in &mut query {
+    for (element, extra, prefixes, source, rope, label, lang, mut req) in &mut query {
         if !lang.0.supports_prefix_diagnostics() {
             continue;
         }
 
         let (_, actions) = prefix_diagnostic_helper(
             element.value(),
+            extra.map(|e| &e.0[..]).unwrap_or_default(),
             prefixes,
             rope,
             label,
