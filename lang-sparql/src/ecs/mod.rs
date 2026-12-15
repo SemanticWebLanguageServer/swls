@@ -93,6 +93,32 @@ fn extract_sparql_cst_tokens(
     tokens
 }
 
+/// The prefixed names in `node`, as (prefix, byte span), outside `PREFIX`
+/// declarations. The model only holds the triple patterns, so this is how a
+/// prefix used in `FILTER`, `BIND`, `VALUES`, `ORDER BY` or a `SELECT`
+/// expression counts as used.
+fn sparql_prefix_uses(
+    node: &rowan::SyntaxNode<rdf_parsers::sparql::parser::Lang>,
+) -> Vec<(String, std::ops::Range<usize>)> {
+    use rdf_parsers::sparql::parser::SyntaxKind;
+    node.descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| matches!(t.kind(), SyntaxKind::PnameLn | SyntaxKind::PnameNs))
+        .filter(|t| {
+            !t.parent_ancestors()
+                .any(|n| n.kind() == SyntaxKind::PrefixDecl)
+        })
+        .filter_map(|t| {
+            let (prefix, _) = t.text().split_once(':')?;
+            let range = t.text_range();
+            Some((
+                prefix.to_string(),
+                usize::from(range.start())..usize::from(range.end()),
+            ))
+        })
+        .collect()
+}
+
 #[instrument(skip(query, commands, prev_infos, config))]
 fn parse_sparql_system(
     query: Query<(Entity, &Source, &Label), (Changed<Source>, With<Sparql>)>,
@@ -131,6 +157,7 @@ fn parse_sparql_system(
         turtle_model.set_base = Some(label.to_string());
 
         let cst_tokens = extract_sparql_cst_tokens(&syntax);
+        let prefix_uses = PrefixUses(sparql_prefix_uses(&syntax));
 
         let span = 0..source.0.len();
         let element = Element(swls_core::prelude::spanned(turtle_model, span));
@@ -138,13 +165,17 @@ fn parse_sparql_system(
         if errors.is_empty() {
             commands
                 .entity(entity)
-                .insert((element, Errors(errors), CstTokens(cst_tokens)))
+                .insert((element, prefix_uses, Errors(errors), CstTokens(cst_tokens)))
                 .insert(Wrapped(syntax.green().into_owned()))
                 .remove::<Dirty>();
         } else {
-            commands
-                .entity(entity)
-                .insert((element, Errors(errors), CstTokens(cst_tokens), Dirty));
+            commands.entity(entity).insert((
+                element,
+                prefix_uses,
+                Errors(errors),
+                CstTokens(cst_tokens),
+                Dirty,
+            ));
         }
     }
 }

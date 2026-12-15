@@ -171,6 +171,7 @@ mod prefix_datatype_tests {
 
         let (diags, _) = prefix_diagnostic_helper(
             &turtle,
+            &[],
             &prefixes,
             &rope,
             &label,
