@@ -2529,9 +2529,9 @@ dependencies = [
 
 [[package]]
 name = "rdf-parsers"
-version = "0.6.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bac3a5a39c8d11aed86a8f21bee5501154030bde68fbd3c26ba9d4356b1242b9"
+checksum = "5a72ead7deb0385a24b7318e5bafcb987a3eebd64a70fcb89f995ce4edd88e42"
 dependencies = [
  "async-trait",
  "logos",
