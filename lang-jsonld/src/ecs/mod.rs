@@ -681,3 +681,48 @@ mod id_highlight {
         all("\"https://example.org/\"", "string"); // @context IRI value stays a literal
     }
 }
+
+#[cfg(test)]
+mod escape_tests {
+    use swls_core::feature::ParseLabel;
+    use swls_core::prelude::*;
+    use swls_test_utils::{create_file, setup_world, TestClient};
+
+    /// JSON-LD strings are unescaped by the JSON-LD parser already, so a
+    /// literal backslash followed by `n` must stay a backslash and `n`.
+    #[test]
+    fn jsonld_escapes_are_not_resolved_twice() {
+        let (mut world, _) = setup_world(TestClient::new(), crate::setup_world::<TestClient>);
+        let src = r#"{
+  "@context": { "ex": "https://example.org/" },
+  "@id": "ex:a",
+  "ex:p": "back\\n slash \\\\ end",
+  "ex:q": "line\\nbreak"
+}"#;
+        let entity = create_file(&mut world, src, "http://example.com/ns#", "jsonld", Open);
+        world.run_schedule(ParseLabel);
+        let client = world.resource::<TestClient>().clone();
+        futures::executor::block_on(client.await_futures(|| world.run_schedule(swls_core::Tasks)));
+        world.run_schedule(ParseLabel);
+        let triples = world.entity(entity).get::<Triples>().expect("triples");
+        let mut values: Vec<(String, String)> = triples
+            .0
+            .iter()
+            .map(|q| (q.predicate.value.to_string(), q.object.value.to_string()))
+            .collect();
+        values.sort();
+        assert_eq!(
+            values,
+            vec![
+                (
+                    "https://example.org/p".to_string(),
+                    "back\\n slash \\\\ end".to_string()
+                ),
+                (
+                    "https://example.org/q".to_string(),
+                    "line\\nbreak".to_string()
+                ),
+            ]
+        );
+    }
+}

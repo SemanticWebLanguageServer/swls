@@ -735,6 +735,82 @@ impl<'a> PartialEq for MyQuad<'a> {
     }
 }
 
+/// Resolves the escape sequences (`ECHAR` and `UCHAR`) in the string literals
+/// of `triples`.
+///
+/// The Turtle, TriG, SPARQL and N3 parsers keep the lexical form of a string
+/// literal as written, so `"a\\nb"` arrives here with a literal backslash
+/// and `n`. JSON-LD strings are already unescaped by their parser. A literal
+/// is only unescaped when the source text between its quotes is exactly the
+/// stored value, which holds for the text syntaxes and not for a JSON-LD
+/// string that contained escapes. Literals whose escapes are invalid (for
+/// example a surrogate) keep their original value.
+pub fn unescape_string_literals(triples: &mut [MyQuad<'static>], source: &str) {
+    for quad in triples {
+        unescape_term(&mut quad.subject, source);
+        unescape_term(&mut quad.predicate, source);
+        unescape_term(&mut quad.object, source);
+    }
+}
+
+fn unescape_term(term: &mut MyTerm<'static>, source: &str) {
+    if let Some(parts) = term.triple.as_deref_mut() {
+        for part in parts.iter_mut() {
+            unescape_term(part, source);
+        }
+        let [s, p, o] = term.triple.as_deref().expect("triple term parts");
+        term.value = Cow::Owned(format!(
+            "<<( {} {} {} )>>",
+            s.canonical(),
+            p.canonical(),
+            o.canonical()
+        ));
+        return;
+    }
+    if term.ty != Some(TermKind::Literal) || !term.value.contains('\\') {
+        return;
+    }
+    let Some(slice) = source.get(term.span.clone()) else {
+        return;
+    };
+    if quoted_body(slice) != Some(term.value.as_ref()) {
+        return;
+    }
+    if let Ok(unescaped) = rdf_parsers::resolve::unescape_string(&term.value) {
+        term.value = Cow::Owned(unescaped);
+    }
+}
+
+/// The text between the quotes of a string literal token, which may be
+/// followed by a language tag or datatype. `None` when `slice` does not
+/// start with a quote.
+fn quoted_body(slice: &str) -> Option<&str> {
+    let bytes = slice.as_bytes();
+    let quote = *bytes.first()?;
+    if quote != b'"' && quote != b'\'' {
+        return None;
+    }
+    let long = bytes.len() >= 3 && bytes[1] == quote && bytes[2] == quote;
+    let delim = if long { 3 } else { 1 };
+    let mut i = delim;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b if b == quote => {
+                if !long {
+                    return Some(&slice[delim..i]);
+                }
+                if bytes[i..].starts_with(&[quote, quote, quote]) {
+                    return Some(&slice[delim..i]);
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod triple_term_tests {
     use sophia_api::term::{Term, TermKind};

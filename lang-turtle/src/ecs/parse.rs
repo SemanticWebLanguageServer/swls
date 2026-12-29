@@ -116,20 +116,99 @@ pub fn parse_turtle_system(
 /// Register this in your language crate's `setup_parsing()` after the parse system,
 /// using `.before(swls_core::feature::parse::triples)`.
 pub fn derive_triples_system<L: Component>(
-    query: Query<(Entity, &Label, &Element), (Changed<Element>, With<L>)>,
+    query: Query<(Entity, &Label, &Element, &Source), (Changed<Element>, With<L>)>,
     mut commands: Commands,
 ) {
     use std::sync::Arc;
 
-    for (entity, label, element) in &query {
+    for (entity, label, element, source) in &query {
         match element.0.value().get_simple_triples() {
             Ok(tripl) => {
-                let triples: Vec<_> = tripl.iter().map(|x| x.to_owned()).collect();
+                let mut triples: Vec<_> = tripl.iter().map(|x| x.to_owned()).collect();
+                swls_core::util::triple::unescape_string_literals(&mut triples, &source.0);
                 commands.entity(entity).insert(Triples(Arc::new(triples)));
             }
             Err(e) => {
                 tracing::warn!("derive_triples: error for {}: {:?}", label.as_str(), e);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use swls_core::feature::ParseLabel;
+    use swls_core::prelude::*;
+    use swls_test_utils::{create_file, setup_world, TestClient};
+
+    fn object_values(source: &str, lang: &str) -> Vec<(String, String)> {
+        let (mut world, _) = setup_world(TestClient::new(), crate::setup_world::<TestClient>);
+        let entity = create_file(&mut world, source, "http://example.com/ns#", lang, Open);
+        world.run_schedule(ParseLabel);
+        let triples = world
+            .entity(entity)
+            .get::<Triples>()
+            .expect("triples derived");
+        triples
+            .0
+            .iter()
+            .map(|q| (q.predicate.value.to_string(), q.object.value.to_string()))
+            .collect()
+    }
+
+    fn values_for(values: &[(String, String)], predicate: &str) -> Vec<String> {
+        values
+            .iter()
+            .filter(|(p, _)| p == predicate)
+            .map(|(_, o)| o.clone())
+            .collect()
+    }
+
+    const RDFS_COMMENT: &str = "http://www.w3.org/2000/01/rdf-schema#comment";
+    const RDFS_LABEL: &str = "http://www.w3.org/2000/01/rdf-schema#label";
+
+    #[test]
+    fn short_string_escapes_are_resolved() {
+        let src = r#"@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix e: <http://example.org/e#> .
+e:p rdfs:comment "First line.\nSecond line, with \"quotes\" and a tab:\tend." .
+e:q rdfs:comment """First line.
+Second line, with "quotes".""" .
+e:r rdfs:label 'single \' quote \\ backslash' .
+e:s rdfs:label "unicode \u00e9 and \U0001F600"@en .
+"#;
+        let values = object_values(src, "turtle");
+        assert_eq!(
+            values_for(&values, RDFS_COMMENT),
+            vec![
+                "First line.\nSecond line, with \"quotes\" and a tab:\tend.".to_string(),
+                "First line.\nSecond line, with \"quotes\".".to_string(),
+            ]
+        );
+        assert_eq!(
+            values_for(&values, RDFS_LABEL),
+            vec![
+                "single ' quote \\ backslash".to_string(),
+                "unicode \u{e9} and \u{1F600}".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn escapes_inside_triple_terms_are_resolved() {
+        let src = r#"@prefix e: <http://example.org/e#> .
+e:s e:p <<( e:a e:b "x\ny" )>> .
+"#;
+        let (mut world, _) = setup_world(TestClient::new(), crate::setup_world::<TestClient>);
+        let entity = create_file(&mut world, src, "http://example.com/ns#", "turtle", Open);
+        world.run_schedule(ParseLabel);
+        let triples = world.entity(entity).get::<Triples>().expect("triples");
+        let object = &triples.0[0].object;
+        let parts = object.triple.as_deref().expect("triple term");
+        assert_eq!(parts[2].value, "x\ny");
+        assert_eq!(
+            object.value,
+            "<<( <http://example.org/e#a> <http://example.org/e#b> \"x\ny\" )>>"
+        );
     }
 }

@@ -222,10 +222,10 @@ fn collect_errors(
 
 #[instrument(skip(query, commands))]
 fn derive_triples(
-    query: Query<(Entity, &Label, &Element), (Changed<Element>, With<Sparql>)>,
+    query: Query<(Entity, &Label, &Element, &Source), (Changed<Element>, With<Sparql>)>,
     mut commands: Commands,
 ) {
-    for (entity, label, el) in &query {
+    for (entity, label, el, source) in &query {
         let turtle = el.0.value();
 
         let prefixes: Vec<_> = turtle
@@ -247,7 +247,8 @@ fn derive_triples(
 
         match el.0.get_simple_triples() {
             Ok(triples) => {
-                let triples: Vec<_> = triples.iter().map(|x| x.to_owned()).collect();
+                let mut triples: Vec<_> = triples.iter().map(|x| x.to_owned()).collect();
+                swls_core::util::triple::unescape_string_literals(&mut triples, &source.0);
                 commands.entity(entity).insert(Triples(Arc::new(triples)));
             }
             Err(e) => {
